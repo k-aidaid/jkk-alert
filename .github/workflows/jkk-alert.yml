@@ -2,6 +2,7 @@ name: JKK Alert
 
 on:
   schedule:
+    # 月〜土 9:45〜16:45（日本時間）3分ごと
     - cron: "*/3 0-7 * * 1-6"
   workflow_dispatch:
 
@@ -19,28 +20,58 @@ jobs:
         env:
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
         run: |
-          python <<EOF
+          python <<'EOF'
+          import os
+          import re
           import requests
           from bs4 import BeautifulSoup
-          import os
 
+          # ここは“あなたの条件を反映した画面”のURLにしておくのが重要
           URL = "https://jhomes.to-kousya.or.jp/search/jkknet/service/akiyaJyoukenStartInit"
           webhook = os.environ["SLACK_WEBHOOK_URL"]
 
-          r = requests.get(URL, headers={"User-Agent":"Mozilla/5.0"})
+          r = requests.get(URL, headers={"User-Agent": "Mozilla/5.0"}, timeout=20)
+          # JKK系はcp932のことが多い（ダメなら自動判定に任せる）
           r.encoding = "cp932"
           html = r.text
 
-          if "タイムアウト" in html:
-              print("Session timeout detected")
-              exit()
+          # 1) タイムアウト・エラーページは除外（誤通知の大半はここ）
+          if ("タイムアウト" in html) or ("page not found" in html.lower()) or (r.status_code >= 400):
+              print("Timeout or error page detected. Skip notify.")
+              raise SystemExit(0)
+
+          # 2) 明確に“0件”を示す文言があれば除外
+          nohit_patterns = [
+              "空き家はございませんでした",
+              "ご希望の住宅、またはご希望の条件の空室はございませんでした",
+              "該当する物件はありません",
+              "検索条件に一致した物件がありません",
+          ]
+          if any(p in html for p in nohit_patterns):
+              print("No-hit message detected. Skip notify.")
+              raise SystemExit(0)
 
           soup = BeautifulSoup(html, "html.parser")
-          tables = soup.find_all("table")
 
-          if len(tables) > 3:
-              message = {
-                  "text": "🚨 JKKに新規物件が出た可能性があります！\n" + URL
-              }
-              requests.post(webhook, json=message)
+          # 3) “物件がある時にしか出ない”強いシグナルを探す
+          #    - 物件詳細リンクっぽいURL
+          #    - 「物件番号」などの見出し
+          #    - 申込/詳細ボタンっぽい文言
+          links = [a.get("href", "") for a in soup.select("a[href]")]
+          link_hit = any(
+              re.search(r"(bukken|detail|syousai|shousai|akiya)", href, re.IGNORECASE)
+              for href in links
+          )
+
+          text = soup.get_text(" ", strip=True)
+          keyword_hit = any(k in text for k in ["物件番号", "団地名", "間取り", "家賃", "申込", "募集"])
+
+          results_found = link_hit and keyword_hit
+
+          print(f"link_hit={link_hit}, keyword_hit={keyword_hit}, results_found={results_found}")
+
+          if results_found:
+              payload = {"text": f"🏠 JKKに“空き家一覧（物件あり）”が出ました！\n{URL}"}
+              resp = requests.post(webhook, json=payload, timeout=20)
+              resp.raise_for_status()
           EOF
