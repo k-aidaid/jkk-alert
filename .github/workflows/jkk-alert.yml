@@ -1,0 +1,39 @@
+name: JKK Alert
+
+on:
+  schedule:
+    # 月〜土 9:45〜16:45（日本時間）3分ごと
+    - cron: "*/3 0-7 * * 1-6"
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install
+        run: pip install requests beautifulsoup4
+
+      - name: Check JKK
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+        run: |
+          python <<EOF
+          import requests
+          import os
+
+          URL = "https://jhomes.to-kousya.or.jp/search/jkknet/service/akiyaJyoukenRef"
+          webhook = os.environ["SLACK_WEBHOOK_URL"]
+
+          r = requests.get(URL, headers={"User-Agent":"Mozilla/5.0"})
+          r.encoding = "cp932"
+          html = r.text
+
+          if "空き家はございませんでした" not in html:
+              message = {
+                  "text": "🚨 JKKに新規物件が出た可能性があります！\n" + URL
+              }
+              requests.post(webhook, json=message)
+          EOF
