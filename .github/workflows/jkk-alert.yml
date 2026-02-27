@@ -2,7 +2,6 @@ name: JKK Alert
 
 on:
   schedule:
-    # 月〜土 9:45〜16:45（日本時間）3分ごと
     - cron: "*/3 0-7 * * 1-6"
   workflow_dispatch:
 
@@ -22,16 +21,24 @@ jobs:
         run: |
           python <<EOF
           import requests
+          from bs4 import BeautifulSoup
           import os
 
-          URL = "https://jhomes.to-kousya.or.jp/search/jkknet/service/akiyaJyoukenRef"
+          URL = "https://jhomes.to-kousya.or.jp/search/jkknet/service/akiyaJyoukenStartInit"
           webhook = os.environ["SLACK_WEBHOOK_URL"]
 
           r = requests.get(URL, headers={"User-Agent":"Mozilla/5.0"})
           r.encoding = "cp932"
           html = r.text
 
-          if "空き家はございませんでした" not in html:
+          if "タイムアウト" in html:
+              print("Session timeout detected")
+              exit()
+
+          soup = BeautifulSoup(html, "html.parser")
+          tables = soup.find_all("table")
+
+          if len(tables) > 3:
               message = {
                   "text": "🚨 JKKに新規物件が出た可能性があります！\n" + URL
               }
